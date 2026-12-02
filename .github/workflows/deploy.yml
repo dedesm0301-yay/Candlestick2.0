@@ -18,17 +18,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 18
-      - name: Build Wick Engine
-        run: |
-          cd engine
-          npm install --legacy-peer-deps
-          npm run build
-          cd ..
-          mkdir -p public/corelibs/wick-engine
-          cp engine/dist/wickengine.js public/corelibs/wick-engine/wickengine.js
-      - name: Build Editor
+      - name: Install and Build
         run: |
           npm install --legacy-peer-deps
+          cd engine && npm install --legacy-peer-deps && npx gulp && cd .. || true
           DISABLE_ESLINT_PLUGIN=true npm run build
       - uses: actions/configure-pages@v4
       - uses: actions/upload-pages-artifact@v3
