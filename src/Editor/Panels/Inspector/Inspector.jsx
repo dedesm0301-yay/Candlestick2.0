@@ -35,25 +35,11 @@ import InspectorImagePreview from './InspectorPreview/InspectorPreviewTypes/Insp
 import InspectorSoundPreview from './InspectorPreview/InspectorPreviewTypes/InspectorSoundPreview';
 import InspectorScriptWindow from './InspectorScriptWindow/InspectorScriptWindow';
 import InspectorCheckbox from './InspectorRow/InspectorRowTypes/InspectorCheckbox';
-
-import { Console, Hook, Unhook } from 'console-feed';
-// import { useEffect, useState } from 'react';
-
-window.EditorGradientColorSwapState = false;
+import InspectorFramePicker from './InspectorFramePicker/InspectorFramePicker';
 
 class Inspector extends Component {
   constructor (props) {
     super(props);
-
-    this.state = {
-      logs: []
-    };
-
-    this.handleConsoleLog = (log) => {
-      this.setState((state) => ({
-        logs: [...state.logs, log]
-      }));
-    };
 
     /**
      * Which render function should be used for each selection type?
@@ -75,8 +61,6 @@ class Inspector extends Component {
       "multicanvas": this.renderMultiCanvas,
       "imageasset": this.renderAsset,
       "soundasset": this.renderAsset,
-      "fontasset": this.renderAsset,
-      "clipasset": this.renderAsset,
       "multiassetmixed": this.renderAsset,
       "multisoundasset": this.renderAsset,
       "multiimageasset": this.renderAsset,
@@ -90,8 +74,7 @@ class Inspector extends Component {
       'convertSelectionToButton': ["path", "text", "image", "multipath", "multiclip", "multicanvas"],
       'convertSelectionToClip': ["path", "text", "image", "multipath", "multiclip", "multicanvas"],
       'editTimeline': ["clip", "button"],
-      'addAssetToCanvas': ["imageasset", "clipasset"],
-      // 'alignX': [ "multipath"] // H.A.
+      'addAssetToCanvas': ["imageasset"],
     }
 
     /**
@@ -113,29 +96,12 @@ class Inspector extends Component {
       "multicanvas": "Multi-Canvas",
       "imageasset": "Image Asset",
       "soundasset": "Sound Asset",
-      "fontasset": "Font Asset",
-      "clipasset": "Clip Asset",
       "multiassetmixed": "Multi-Asset",
       "multisoundasset": "Multi-Asset Sound",
       "multiimageasset": "Multi-Asset Image",
-      "unknown": "", // <-- note to self, this is the state when nothing is selected
+      "unknown": "",
     }
   }
-
-  componentDidMount() {
-    Hook(window.console, this.handleConsoleLog, false);
-  }
-  componentWillUnmount() {
-    Unhook(window.console);
-  }
-
-  componentDidUpdate(prevProps,prevState) { // no need to pass in prevProps, react automatically inputs it
-
-    if(window.project.playing && this.consoleEndRef.current) {
-      this.consoleEndRef.current.scrollIntoView({ behavior: "smooth" });
-    }
-  }
-
 
   /**
    * Returns the value of a requested selection attribute.
@@ -155,12 +121,7 @@ class Inspector extends Component {
    * @return {string} fill color opacity from 0 to 1.
    */
   getSelectionFillColorOpacity = () => {
-    let color = this.getSelectionAttribute('fillColor');
-    if (color instanceof window.paper.Color && color.gradient) {
-      let maxOpacity = color.gradient.stops.reduce((total, stop) => stop.color.alpha > total ? stop.color.alpha : total, 0);
-      return maxOpacity;
-    }
-    return color.alpha;
+    return this.getSelectionAttribute('fillColor').alpha;
   }
 
   /**
@@ -169,25 +130,8 @@ class Inspector extends Component {
    */
   setSelectionFillColorOpacity = (value) => {
     var color = this.getSelectionAttribute('fillColor');
-    if (color instanceof window.paper.Color && color.gradient) {
-      let maxOpacity = color.gradient.stops.reduce((total, stop) => stop.color.alpha > total ? stop.color.alpha : total, 0);
-      if (maxOpacity === 0) {
-        color.gradient.stops.forEach(stop => {
-          stop.color.alpha = value;
-        });
-      }
-      else {
-        let changeFactor = value / maxOpacity;
-        color.gradient.stops.forEach(stop => {
-          stop.color.alpha *= changeFactor;
-        });
-      }
-
-    }
-    else {
-      color.alpha = value;
-      this.setSelectionAttribute('fillColor', color);
-    }
+    color.alpha = value;
+    this.setSelectionAttribute('fillColor', color);
   }
 
   /**
@@ -200,20 +144,6 @@ class Inspector extends Component {
       return this.setSelectionFillColorOpacity(newValue);
     }
     this.props.setSelectionAttribute(attribute, newValue);
-  }
-
-  /**
-   * Updates the value of a selection attribute without adding to the undo stack.
-   * @param {string} attribute Name of the attribute to update.
-   * @param {string|number} newValue  New value of the attribute to update.
-   */
-  setSelectionAttributeIntermediate = (attribute, newValue) => {
-    if (attribute === 'fillColorOpacity') {
-      return this.setSelectionFillColorOpacity(newValue);
-    }
-    this.props.project.selection[attribute] = newValue;
-    this.props.project.view.render();
-    this.props.project.guiElement.draw();
   }
 
   // Inspector Row Types
@@ -242,15 +172,8 @@ class Inspector extends Component {
         <InspectorColorNumericInput
           tooltip1="Fill"
           tooltip2="Opacity"
-          val1={this.getSelectionAttribute('fillColor')}
+          val1={this.getSelectionAttribute('fillColor').toCSS()}
           onChange1={(col) => this.setSelectionAttribute('fillColor', col)}
-          onChangeIntermediate1={(col) => this.setSelectionAttributeIntermediate('fillColor', col)}
-          enableGradient={true}
-          selectionProps={{
-            getSelection: () => this.props.project.selection,
-            renderSelection: () => this.props.project.view.render(),
-            targetCanvas: this.props.project.view._svgCanvas
-          }}
           id={"inspector-selection-fill-color"}
           val2={this.getSelectionAttribute('fillColorOpacity')}
           onChange2={(val) => this.setSelectionAttribute('fillColorOpacity', val)}
@@ -264,15 +187,8 @@ class Inspector extends Component {
           tooltip1="Stroke"
           tooltip2="Weight"
 
-          val1={this.getSelectionAttribute('strokeColor')}
+          val1={this.getSelectionAttribute('strokeColor').toCSS()}
           onChange1={(col) => this.setSelectionAttribute('strokeColor', col)}
-          onChangeIntermediate1={(col) => this.setSelectionAttributeIntermediate('strokeColor', col)}
-          enableGradient={true}
-          selectionProps={{
-            getSelection: () => this.props.project.selection,
-            renderSelection: () => this.props.project.view.render(),
-            targetCanvas: this.props.project.view._svgCanvas
-          }}
           id={"inspector-selection-stroke-color"}
           stroke={true}
 
@@ -560,36 +476,6 @@ class Inspector extends Component {
   }
 
   /**
-   * Renders an inspector row allowing viewing and editing of the selection's shear.
-   */
-  renderShear = () => {
-    return (
-      <InspectorNumericInput
-        tooltip="Shear"
-        val={this.getSelectionAttribute('shear')}
-        onChange={(val) => this.setSelectionAttribute('shear', val)}
-        id="inspector-shear" />
-    )
-  }
-
-  /**
-   * Renders an inspector row allowing viewing and editing of the selection's pivot x y position.
-   */
-  renderPivot = () => {
-    var { x, y } = this.getSelectionAttribute('relativePivot');
-    return (
-      <InspectorDualNumericInput
-        tooltip1="Pivot X"
-        tooltip2="Pivot Y"
-        val1={x}
-        val2={y}
-        onChange1={(val) => this.setSelectionAttribute('relativePivot', {x: val, y})}
-        onChange2={(val) => this.setSelectionAttribute('relativePivot', {x, y: val})}
-        id="inspector-pivot" />
-    )
-  }
-
-  /**
    * Renders an inspector row allowing viewing and editing of the selection's opacity.
    */
   renderOpacity = () => {
@@ -616,8 +502,6 @@ class Inspector extends Component {
         {this.renderSize()}
         {this.renderScale()}
         {this.renderRotation()}
-        {this.renderShear()}
-        {this.renderPivot()}
         {this.renderOpacity()}
       </div>
     )
@@ -712,6 +596,12 @@ class Inspector extends Component {
           tooltip="Synced" 
           checked={this.getSelectionAttribute('isSynced')}
           onChange={(val) => this.setSelectionAttribute('isSynced', !this.getSelectionAttribute('isSynced'))}/>}
+        {
+          this.getSelectionAttribute('singleFrameNumber') &&
+          <InspectorFramePicker
+            project={this.props.project}
+            getActive={() => this.getSelectionAttribute('singleFrameNumber')}
+            onChange={(val) => this.setSelectionAttribute('singleFrameNumber', val)} />}
       </div>
     )
   }
@@ -769,7 +659,6 @@ class Inspector extends Component {
     return  (
       <div className="inspector-content">
         {this.renderName()}
-        {this.renderOpacity()}
       </div>
     )
   }
@@ -785,9 +674,7 @@ class Inspector extends Component {
    * Renders the inspector view for all properties of a multi-clip selection.
    */
   renderMultiClip = () => {
-    return ( <div className="inspector-content">
-      {this.renderSelectionTransformProperties()}
-      </div> );
+    return ( <div className="inspector-content" /> );
   }
 
   /**
@@ -872,8 +759,7 @@ class Inspector extends Component {
         {this.renderSelectionTransformProperties()}
         {this.renderSelectionColor()}
       </div>
-    )
-
+    );
   }
 
   /**
@@ -966,22 +852,9 @@ class Inspector extends Component {
    * Renders a default selection view with no properties.
    */
   renderUnknown = () => {
-    // if(!window.project.playing)
-      // this.state.logs = []; // <-- note: mutate state directly, DO NOT USE setState()
-    const logsForRender = window.project.playing ? this.state.logs : [];
-    // scroll reference
-    this.consoleEndRef = React.createRef();
-
     return (
       <div>
         <div className="inspector-content">
-          {/* Code for displaying console - H.A. */}
-          {window.project.playing && (
-        <div style={{ width: '110%', height: 'auto', overflowY: 'scroll', backgroundColor: '#242424' }}>
-          <Console logs={logsForRender} variant="dark" />
-          <div ref={this.consoleEndRef} />
-        </div>
-      )}
         </div>
       </div>
     )
