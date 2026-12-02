@@ -597,11 +597,10 @@ class Inspector extends Component {
           checked={this.getSelectionAttribute('isSynced')}
           onChange={(val) => this.setSelectionAttribute('isSynced', !this.getSelectionAttribute('isSynced'))}/>}
         <InspectorFramePicker
-          selectedObject={this.props.selection}
-          isSingleFrame={this.getSelectionAttribute('animationType') === 'single'}
-          getActiveFrame={() => this.getSelectionAttribute('singleFrameNumber')}
-          onFrameChange={(val) => this.setSelectionAttribute('singleFrameNumber', val)} />
-
+  selectedObject={this.props.selection.getSelectedObject()}
+  isSingleFrame={this.getSelectionAttribute('animationType') === 'single'}
+  getActiveFrame={() => this.getSelectionAttribute('singleFrameNumber')}
+  onChange={(val) => this.setSelectionAttribute('singleFrameNumber', val)} />
       </div>
     )
   }
