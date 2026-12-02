@@ -228,14 +228,18 @@ Wick.View.Clip = class extends Wick.View {
 
         // Construct SVGs at each of those times
         let frameImages = [];
-        frameBounds.forEach((isContentChange, index) => {
+           frameBounds.forEach((isContentChange, index) => {
             let clipContentsSVG = '', clipBounds, identifier = index;
             layers.forEach(layer => {
                 let frame = layer.getFrameAtPlayheadPosition(index);
                 if (frame && frame.contentful) {
+                    if (!frame.view) frame.view = new Wick.View.Frame(frame);
+                    frame.view.render();
                     let framePaper = frame.view.objectsLayer;
-                    clipContentsSVG += framePaper.exportSVG({asString: true});
-                    clipBounds = clipBounds ? clipBounds.unite(framePaper.strokeBounds) : framePaper.strokeBounds;
+                    if (framePaper) {
+                        clipContentsSVG += framePaper.exportSVG({asString: true});
+                        clipBounds = clipBounds ? clipBounds.unite(framePaper.strokeBounds) : framePaper.strokeBounds;
+                    }
                     if (frame.identifier) {
                         identifier = frame.identifier;
                     }
@@ -243,14 +247,17 @@ Wick.View.Clip = class extends Wick.View {
             });
 
             // Encode the SVG and add to the image list
-            let viewBox = `viewBox="${clipBounds.x} ${clipBounds.y} ${clipBounds.width} ${clipBounds.height}"`;
-            let clipSVG = `<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" ${viewBox}>
+            let viewBox = clipBounds
+                ? `viewBox="${clipBounds.x} ${clipBounds.y} ${clipBounds.width} ${clipBounds.height}"`
+                : `viewBox="0 0 100 100"`;
+            let clipSVG = `<svg version="1.1" xmlns="http://w3.org" xmlns:xlink="http://w3.org" ${viewBox}>
                 <style>svg:not(:root) { overflow: visible; }</style>
                 ${clipContentsSVG}
             </svg>`;
-            let encodedFrame = window.btoa(clipSVG);
+            let encodedFrame = window.btoa(unescape(encodeURIComponent(clipSVG)));
             frameImages.push({ image: `data:image/svg+xml;base64,${encodedFrame}`, name: identifier, index });
         });
+
         return frameImages;
     }
 }
