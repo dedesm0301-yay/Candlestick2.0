@@ -32,7 +32,7 @@ Wick.Timeline = class extends Wick.Base {
 
         this._playing = true;
 
-        this._fillGapsMethod = "auto_extend";
+        this._fillGapsMethod = localStorage.getItem('wickEditorFillGapsMethod') || "auto_extend";
         this._frameForced = false;
     }
 
@@ -442,7 +442,7 @@ Wick.Timeline = class extends Wick.Base {
             if (namedFrame) {
                 this.forceFrame(namedFrame.start);
             }
-        } else if (typeof frame === 'number') {
+        } else if (typeof frame === 'number' && !isNaN(frame)) {
             this.forceFrame(frame);
                         // Scrub audio on active frames when manually moving the playhead
             if (this.project && !this.project.playing) {

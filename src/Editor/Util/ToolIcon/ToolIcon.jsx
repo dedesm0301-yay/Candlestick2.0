@@ -34,6 +34,8 @@ import iconFillBucket from 'resources/toolbar-icons/fillbucket.svg';
 import iconPathCursor from 'resources/toolbar-icons/pathcursor.svg';
 import iconSpectrum from 'resources/toolbar-icons/spectrum.svg';
 import iconSwatches from 'resources/toolbar-icons/swatches.svg';
+import iconLinear from 'resources/toolbar-icons/linear.svg';
+import iconRadial from 'resources/toolbar-icons/radial.svg';
 
 import iconDelete from 'resources/toolbar-icons/delete.svg';
 import iconUndo from 'resources/toolbar-icons/undo.svg';
@@ -182,10 +184,10 @@ import iconLayerTween from 'resources/tool-icons/layerTween.svg';
 // mascot-mark-white.svg
 // mascot-mark-dark.svg
 // mascot-mark.svg
-import mascotMarkWhite from 'resources/logo-icons/CSFlashy.png';
-import mascotMarkDark from 'resources/logo-icons/CSFlashy.png';
-import mascotMark from 'resources/logo-icons/CSFlashy.png';
-import mascot from 'resources/logo-icons/CSFlashy.png';
+import mascotMarkWhite from 'resources/logo-icons/mascot-mark-white.svg';
+import mascotMarkDark from 'resources/logo-icons/mascot-mark-dark.svg';
+import mascotMark from 'resources/logo-icons/mascot-mark.svg';
+import mascot from 'resources/logo-icons/mascot.svg';
 
 // Code Editor
 import iconClear from 'resources/tool-icons/clear.svg';
@@ -313,6 +315,8 @@ const icons = {
   "layerTween": iconLayerTween,
   "spectrum": iconSpectrum,
   "swatches": iconSwatches,
+  "linear": iconLinear,
+  "radial": iconRadial,
   "group": iconGroup,
   "mascotmark": mascotMark,
   "mascotmarkdark": mascotMarkDark,

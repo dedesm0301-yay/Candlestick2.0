@@ -409,6 +409,7 @@ Wick.Frame = class extends Wick.Tickable {
         }
 
         this.addChild(clip);
+        clip._willBeRemoved = false; // Fixes a bug where breaking apart a parent clip causes child clips to be undeletable
 
         // Pre-render the clip's frames
         // (this fixes an issue where clips created from ClipAssets would be "missing" frames)
@@ -737,4 +738,28 @@ Wick.Frame = class extends Wick.Tickable {
             }
         });
     }
-}
+}    /**
+     * Plays a brief 1-frame slice of this frame's audio for timeline scrubbing.
+     * @param {number} playheadPosition - Current timeline playhead frame (1-indexed).
+     * @param {number} framerate - Project frames per second.
+     */
+    scrubSound (playheadPosition, framerate) {
+        if (!this.sound) return;
+
+        let offsetSeconds = ((playheadPosition - this.start) / framerate) + (this.soundStart / 1000);
+        let durationMs = (1 / framerate) * 1000;
+
+        if (offsetSeconds < 0 || offsetSeconds >= this.sound.duration()) return;
+
+        this.sound.stop();
+        this.sound.seek(offsetSeconds);
+        this.sound.play();
+
+        clearTimeout(this._scrubTimeout);
+        this._scrubTimeout = setTimeout(() => {
+            if (this.sound) {
+                this.sound.stop();
+            }
+        }, durationMs);
+    }
+

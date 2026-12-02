@@ -26,7 +26,63 @@ class SelectionWidget {
         if (!args.layer) args.layer = paper.project.activeLayer;
 
         this._layer = args.layer;
-        this._item = new paper.Group({ insert: false });
+        this._item = new paper.Group({ insert:false });
+
+        let startPath = new paper.Path.Circle({
+            radius: SelectionWidget.ENDPOINT_RADIUS,
+            fillColor: SelectionWidget.BOX_STROKE_COLOR,
+            insert: false,
+            applyMatrix: false,
+            data: {
+                handleType: 'gradient-point',
+                handleEdge: 'start'
+            }
+        });
+        let endPath = new paper.Path.Circle({
+            radius: SelectionWidget.ENDPOINT_RADIUS,
+            fillColor: SelectionWidget.BOX_STROKE_COLOR,
+            insert: false,
+            applyMatrix: false,
+            data: {
+                handleType: 'gradient-point',
+                handleEdge: 'end'
+            }
+        });
+        let linePath = new paper.Path.Line({
+            from: [0, 0],
+            to: [0, 0],
+            insert: false,
+            strokeColor: SelectionWidget.BOX_STROKE_COLOR,
+            strokeWidth: SelectionWidget.BOX_STROKE_WIDTH,
+            strokeScaling: false,
+            applyMatrix: false
+        });
+        let hoverStop = this._buildGradientStop(true);
+
+        this._gradientGUI = {
+            container: new paper.Group({
+                applyMatrix: false,
+                data: { isSelectionBoxGUI: true }
+            }),
+            startPath, endPath, linePath,
+            stops: [],
+            selectedStop: null,
+            hoverStop,
+            createdStopOnDown: false,
+
+            stroke: false,
+            radial: false,
+
+            startpoint: new paper.Point(0,0),
+            endpoint: new paper.Point(0,0),
+            lineVector: new paper.Point(0,0)
+        };
+    }
+
+    _shearPoint = (point, shearX, shearY, pivot) => {
+        if (!pivot) pivot = new paper.Point(0,0);
+        let d = point.subtract(pivot);
+        return pivot.add(d.add(d.y * shearX, d.x * shearY));
     }
 
     /**
@@ -59,6 +115,17 @@ class SelectionWidget {
     }
 
     /**
+     * The horizontal shear of the selection box GUI.
+     */
+    get boxShear() {
+        return this._boxShear;
+    }
+
+    set boxShear(boxShear) {
+        this._boxShear = boxShear;
+    }
+
+    /**
      * The items currently inside the selection widget
      */
     get itemsInSelection() {
@@ -80,7 +147,7 @@ class SelectionWidget {
      * The position of the top left corner of the selection box.
      */
     get position() {
-        return this._boundingBox.topLeft.rotate(this.rotation, this.pivot);
+        return this._shearPoint(this._boundingBox.topLeft, this.shear, 0, this.pivot).rotate(this.rotation, this.pivot);
     }
 
     set position(position) {
@@ -126,6 +193,18 @@ class SelectionWidget {
     }
 
     /**
+     * The horizontal shear of the selection.
+     */
+    get shear() {
+        return this._boxShear;
+    }
+
+    set shear(shear) {
+        var d = shear - this.shear;
+        this.transformSelection((new paper.Matrix()).shear(d, 0));
+    }
+
+    /**
      * Flip the selected items horizontally.
      */
     flipHorizontally() {
@@ -155,7 +234,8 @@ class SelectionWidget {
     }
 
     set currentTransformation(currentTransformation) {
-        if (['translate', 'scale', 'rotate'].indexOf(currentTransformation) === -1) {
+        if(['translate', 'scale-edge', 'scale-corner', 'rotate', 'move-pivot',
+            'gradient-stop', 'gradient-point', 'gradient-none'].indexOf(currentTransformation) === -1) {
             console.error('Paper.SelectionWidget: Invalid transformation type: ' + currentTransformation);
             currentTransformation = null;
         } else {
@@ -168,16 +248,20 @@ class SelectionWidget {
      * @param {number} boxRotation - the rotation of the selection GUI. Optional, defaults to 0
      * @param {paper.Item[]} items - the items to build the GUI around
      * @param {paper.Point} pivot - the pivot point that the selection rotates around. Defaults to (0,0)
+     * @param {string|boolean} useGradientGUI - whether to use a gradient editing GUI. Defaults to false
      */
     build(args) {
         if (!args) args = {};
         if (!args.boxRotation) args.boxRotation = 0;
+        if (!args.boxShear) args.boxShear = 0;
         if (!args.items) args.items = [];
         if (!args.pivot) args.pivot = new paper.Point();
 
         this._itemsInSelection = args.items;
         this._boxRotation = args.boxRotation;
+        this._boxShear = args.boxShear;
         this._pivot = args.pivot;
+        this._useGradientGUI = args.useGradientGUI;
 
         this._boundingBox = this._calculateBoundingBox();
 
@@ -193,179 +277,188 @@ class SelectionWidget {
 
         if (this._itemsInSelection.length > 0) {
             this._center = this._calculateBoundingBoxOfItems(this._itemsInSelection).center;
-            this._buildGUI();
+            if(args.useGradientGUI) {
+                this._buildGradientGUI(args.selectedStopIndex);
+            } else {
+                this._buildGUI();
+            }
             this.layer.addChild(this.item);
+            this._pivotPointHandle.bringToFront();
         }
     }
 
     /**
      *
      */
-    startTransformation(item) {
+    startTransformation (item, e) {
+        if(this._useGradientGUI) {
+            return this.startGradientTransformation(item, e);
+        }
+
         this._ghost = this._buildGhost();
         this._layer.addChild(this._ghost);
 
-        if (item.data.handleType === 'rotation') {
+        if (item.data.handleType === 'pivot') {
+            this.currentTransformation = 'move-pivot';
+            this._newPivot = this.pivot;
+            this._ghost.remove();
+        } else if (item.data.handleType === 'rotation') {
             this.currentTransformation = 'rotate';
         } else if (item.data.handleType === 'scale') {
-            this.currentTransformation = 'scale';
+            if (item.data.handleEdge.includes('Center')) {
+                this.currentTransformation = 'scale-edge';
+                this._strokeBoundingBox = this._calculateStrokeBoundingBox();
+            }
+            else {
+                this.currentTransformation = 'scale-corner';
+            }
         } else {
             this.currentTransformation = 'translate';
         }
 
-        this._ghost.data.initialPosition = this._ghost.position;
+        this._initialPoint = e.point;
+        this._truePivot = this.pivot;
+        this._ghost.data.offset = new paper.Point(0, 0);
         this._ghost.data.scale = new paper.Point(1, 1);
+        this._ghost.data.transform = new paper.Matrix();
     }
 
     /**
      *
      */
-    updateTransformation(item, e) {
-        if (!this.mod || !this.mod.initiated) {
-            this.mod = {
-                initiated: true
-            }
-
-            this.mod.onePoint = new paper.Point(1, 1);
-            this.mod.initialPoint = e.point;
-
-            this.mod.truePivot = this.pivot;
-
-            if (this.currentTransformation === 'translate') {
-                this.mod.action = 'translate';
-                this.mod.initialPosition = this._ghost.position;
-            }
-            else if (this.currentTransformation === 'rotate') {
-                this.mod.action = 'rotate';
-                this.mod.rotateDelta = 0;
-                this.mod.initialAngle = this.mod.initialPoint.subtract(this.pivot).angle;
-                this.mod.initialBoxRotation = this.boxRotation || 0;
-            } else if (item.data.handleEdge.includes('Center')) {
-                this.mod.action = 'move-edge';
-                this.mod.topLeft = item.data.handleEdge === 'topCenter' || item.data.handleEdge === 'leftCenter';
-                this.mod.vertical = item.data.handleEdge === 'topCenter' || item.data.handleEdge === 'bottomCenter';
-
-                this.mod.transformMatrix = new paper.Matrix();
-            } else {
-                this.mod.action = 'move-corner';
-                this.mod.scaleFactor = this.mod.onePoint;
-            }
+    updateTransformation (item, e) {
+        if(this.currentTransformation && this.currentTransformation.substring(0,8) === 'gradient') {
+            return this.updateGradientTransformation(item, e);
         }
 
-        this.mod.modifiers = {
-            skew: e.modifiers.command, // Skew when Ctrl/Cmd pressed
-            center: !e.modifiers.alt, // Always scale from center unless Alt pressed
-            freescale: !e.modifiers.shift // Never retain proportions unless Shift pressed
-        }
+        var modifiers = {
+            skew: e.modifiers.command,   // Skew when Ctrl/Cmd pressed
+            center: !e.modifiers.alt,    // Always scale from center unless Alt pressed
+            constrain: e.modifiers.shift // Never retain proportions unless Shift pressed
+        };
+        var topLeft = item.data.handleEdge === 'topCenter' || item.data.handleEdge === 'leftCenter';
+        var vertical = item.data.handleEdge === 'topCenter' || item.data.handleEdge === 'bottomCenter';
 
-        if (this.mod.action === 'translate') {
-            var initialDelta = e.point.subtract(this.mod.initialPoint);
-            if (!this.mod.modifiers.freescale) {
-                var angle = initialDelta.angle;
-                angle = Math.round(Math.round(angle / 45) * 45) * Math.PI / 180;
-                var angleVector = new paper.Point(Math.cos(angle), Math.sin(angle));
-                initialDelta = initialDelta.project(angleVector);
+        this._ghost.matrix.reset();
+        this._ghost.rotate(-this.boxRotation, this.pivot).shear(-this.boxShear, 0, this.pivot);
+        let unrotatedBounds = this._ghost.bounds.clone();
+        if (modifiers.center) {
+            this._truePivot = this.pivot;
+        } else if (this.currentTransformation === 'scale-edge') {
+            this._truePivot = topLeft ? this._ghost.bounds.bottomRight : this._ghost.bounds.topLeft;
+        } else {
+            let bounds = this._ghost.bounds;
+            switch (item.data.handleEdge) {
+                case 'topRight':
+                    this._truePivot = bounds.bottomLeft;
+                    break;
+                case 'topLeft':
+                    this._truePivot = bounds.bottomRight;
+                    break;
+                case 'bottomRight':
+                    this._truePivot = bounds.topLeft;
+                    break;
+                case 'bottomLeft':
+                    this._truePivot = bounds.topRight;
+                    break;
             }
-            this.mod.offset = initialDelta;
-            this._ghost.position = this.mod.initialPosition.add(initialDelta);
         }
-        else if (this.mod.action === 'rotate') {
-            this._ghost.rotate(-this.mod.rotateDelta, this.pivot);
+        let unrotatedPivot = this._truePivot;
+        this._truePivot = this._shearPoint(this._truePivot, this.boxShear, 0, this.pivot).rotate(this.boxRotation, this.pivot);
 
-            var rotateDelta = e.point.subtract(this.pivot).angle - this.mod.initialAngle;
-            if (!this.mod.modifiers.freescale) {
-                rotateDelta = Math.round(Math.round(rotateDelta / 45) * 45);
-            }
-            this.mod.rotateDelta = rotateDelta;
-            this.boxRotation = this.mod.initialBoxRotation + rotateDelta;
-
-            this._ghost.rotate(this.mod.rotateDelta, this.pivot);
-        } else if (this.mod.action === 'move-corner') {
-            this._ghost.rotate(-this.boxRotation, this.pivot);
-            this._ghost.scale(this.mod.onePoint.divide(this.mod.scaleFactor), this.mod.truePivot);
-
-            if (this.mod.modifiers.center) {
-                this.mod.truePivot = this.pivot;
-            } else {
-                let bounds = this._ghost.bounds;
-                switch (item.data.handleEdge) {
-                    case 'topRight':
-                        this.mod.truePivot = bounds.bottomLeft;
+        if (this.currentTransformation === 'move-pivot') {
+            item.matrix.reset();
+            var initialDelta = e.point.subtract(this._initialPoint);
+            if (modifiers.constrain) {
+                var direction = new paper.Point({ length: 1, angle: Math.round(initialDelta.angle / 45) * 45 });
+                initialDelta = initialDelta.project(direction);
+            } else if (modifiers.center) {
+                let { topLeft, bottomLeft, bottomRight, topRight, topCenter, leftCenter, bottomCenter, rightCenter, center } = unrotatedBounds;
+                let snapPoints = [topLeft, bottomLeft, bottomRight, topRight, topCenter, leftCenter, bottomCenter, rightCenter, center];
+                let matrix = (new paper.Matrix()).translate(this.pivot).rotate(this.boxRotation).shear(this.boxShear, 0).translate(-this.pivot.x, -this.pivot.y);
+                for (let snapPoint of snapPoints) {
+                    snapPoint = matrix.transform(snapPoint);
+                    if (snapPoint.getDistance(e.point) <= SelectionWidget.PIVOT_SNAP_THRESHOLD / paper.view.zoom) {
+                        initialDelta = snapPoint.subtract(item.position);
                         break;
-                    case 'topLeft':
-                        this.mod.truePivot = bounds.bottomRight;
-                        break;
-                    case 'bottomRight':
-                        this.mod.truePivot = bounds.topLeft;
-                        break;
-                    case 'bottomLeft':
-                        this.mod.truePivot = bounds.topRight;
-                        break;
+                    }
                 }
             }
-
-            var currentPointRelative = e.point.rotate(-this.boxRotation, this.pivot).subtract(this.mod.truePivot);
-            var initialPointRelative = this.mod.initialPoint.rotate(-this.boxRotation, this.pivot).subtract(this.mod.truePivot);
-            var scaleFactor = currentPointRelative.divide(initialPointRelative);
-            if (!this.mod.modifiers.freescale) {
+            item.translate(initialDelta);
+            this._newPivot = item.position;
+        } else if (this.currentTransformation === 'translate') {
+            this._ghost.matrix.reset();
+            var initialDelta = e.point.subtract(this._initialPoint);
+            if (modifiers.constrain) {
+                var direction = new paper.Point({ length: 1, angle: Math.round(initialDelta.angle / 45) * 45 });
+                initialDelta = initialDelta.project(direction);
+            }
+            this._ghost.data.offset = initialDelta;
+            this._ghost.translate(initialDelta);
+        } else if (this.currentTransformation === 'rotate') {
+            this._ghost.matrix.reset();
+            var rotateDelta = e.point.subtract(this._truePivot).angle - this._initialPoint.subtract(this._truePivot).angle;
+            if (modifiers.constrain) {
+                rotateDelta = Math.round(rotateDelta / 45) * 45;
+            }
+            this._ghost.rotate(rotateDelta, this._truePivot);
+        } else if (this.currentTransformation === 'scale-corner') {
+            var deltaLocal = this._shearPoint(e.point.subtract(this._initialPoint).rotate(-this.boxRotation), -this.boxShear, 0),
+                cornerLocal = this._shearPoint(item.position.rotate(-this.boxRotation, this.pivot), -this.boxShear, 0, this.pivot),
+                distCorner = cornerLocal.subtract(unrotatedPivot),
+                distMovedCorner = distCorner.add(deltaLocal);
+            var scaleFactor = distMovedCorner.divide(distCorner);
+            
+            if (Math.abs(distCorner.x) < 1e-4) scaleFactor.x = modifiers.constrain ? Number.MIN_VALUE : 1;
+            if (Math.abs(distCorner.y) < 1e-4) scaleFactor.y = modifiers.constrain ? Number.MIN_VALUE : 1;
+            
+            if (modifiers.constrain) {
                 if (Math.abs(scaleFactor.x) < Math.abs(scaleFactor.y)) {
                     scaleFactor.x = Math.sign(scaleFactor.x) * Math.abs(scaleFactor.y);
                 } else {
                     scaleFactor.y = Math.sign(scaleFactor.y) * Math.abs(scaleFactor.x);
                 }
             }
-            this.mod.scaleFactor = scaleFactor;
+            this._ghost.data.scale = scaleFactor;
 
-            this._ghost.scale(this.mod.scaleFactor, this.mod.truePivot);
-            this._ghost.rotate(this.boxRotation, this.pivot);
+            this._ghost.scale(scaleFactor, unrotatedPivot);
+            this._ghost.shear(this.boxShear, 0, this.pivot).rotate(this.boxRotation, this.pivot);
         } else {
-            this._ghost.rotate(-this.boxRotation, this.pivot);
-            this._ghost.translate(this.mod.truePivot.multiply(-1)).transform(this.mod.transformMatrix.inverted()).translate(this.mod.truePivot);
+            var deltaLocal = this._shearPoint(e.point.subtract(this._initialPoint).rotate(-this.boxRotation), -this.boxShear, 0),
+                edgeLocal = this._shearPoint(item.position.rotate(-this.boxRotation, this.pivot), -this.boxShear, 0, this.pivot),
+                distEdge = edgeLocal.subtract(unrotatedPivot),
+                distMovedEdge = distEdge.add(deltaLocal);
+            var scaleFactor = distMovedEdge.divide(distEdge);
+            var shearFactor = deltaLocal.divide(distEdge.y, distEdge.x);
+            this._ghost.data.transform.reset();
 
-            if (this.mod.modifiers.center) {
-                this.mod.truePivot = this.pivot;
-            } else {
-                if (this.mod.topLeft) {
-                    this.mod.truePivot = this._ghost.bounds.bottomRight;
-                } else {
-                    this.mod.truePivot = this._ghost.bounds.topLeft;
-                }
+            if (Math.abs(distEdge.x) < 1e-4) {
+                var distOpposite = this._strokeBoundingBox[topLeft ? 'right' : 'left'] - this._strokeBoundingBox.center.x + this._ghost.bounds.center.x - unrotatedPivot.x;
+                var distCenter = edgeLocal.x - this._ghost.bounds.center.x;
+                scaleFactor.x = (distOpposite + deltaLocal.x) / distOpposite;
+                shearFactor.y = (Math.abs(distCenter) < 1e-4) ? 0 : deltaLocal.y / distCenter;
             }
-
-            this.mod.transformMatrix.reset();
-
-            var currentPointRelative = e.point.rotate(-this.boxRotation, this.pivot);
-            var initialPointRelative = this.mod.initialPoint.rotate(-this.boxRotation, this.pivot);
-
-            if (!this.mod.modifiers.skew || (this.mod.modifiers.skew && e.modifiers.shift)) {
-                var scaleFactor = currentPointRelative.subtract(this.mod.truePivot).divide(initialPointRelative.subtract(this.mod.truePivot));
-                if (this.mod.vertical) {
-                    scaleFactor.x = 1;
-                } else {
-                    scaleFactor.y = 1;
-                }
-
-                this.mod.transformMatrix.scale(scaleFactor)
+            if (Math.abs(distEdge.y) < 1e-4) {
+                var distOpposite = this._strokeBoundingBox[topLeft ? 'bottom' : 'top'] - this._strokeBoundingBox.center.y + this._ghost.bounds.center.y - unrotatedPivot.y;
+                var distCenter = edgeLocal.y - this._ghost.bounds.center.y;
+                scaleFactor.y = (distOpposite + deltaLocal.y) / distOpposite;
+                shearFactor.x = (Math.abs(distCenter) < 1e-4) ? 0 : deltaLocal.x / distCenter;
             }
-            if (this.mod.modifiers.skew) {
-                var shearFactor = currentPointRelative.subtract(initialPointRelative).divide(this._ghost.bounds.height, this._ghost.bounds.width);
-                if (this.mod.vertical) {
-                    shearFactor.y = 0;
-                } else {
-                    shearFactor.x = 0;
-                }
-                if (this.mod.modifiers.center) {
-                    shearFactor = shearFactor.multiply(2);
-                }
-                if (this.mod.topLeft) {
-                    shearFactor = shearFactor.multiply(-1);
-                };
-
-                this.mod.transformMatrix.shear(shearFactor.transform(this.mod.transformMatrix.inverted()));
+            
+            if (!modifiers.skew || (modifiers.skew && e.modifiers.shift)) {
+                if (vertical) scaleFactor.x = 1;
+                else scaleFactor.y = 1;
+                
+                this._ghost.data.transform.scale(scaleFactor);
             }
+            if (modifiers.skew) {
+                if (vertical) shearFactor.y = 0;
+                else shearFactor.x = 0;
 
-            this._ghost.translate(this.mod.truePivot.multiply(-1)).transform(this.mod.transformMatrix).translate(this.mod.truePivot);
-            this._ghost.rotate(this.boxRotation, this.pivot);
+                this._ghost.data.transform.shear(shearFactor);
+            }
+            this._ghost.translate(unrotatedPivot.multiply(-1)).transform(this._ghost.data.transform).translate(unrotatedPivot);
+            this._ghost.shear(this.boxShear, 0, this.pivot).rotate(this.boxRotation, this.pivot);
         }
     }
 
@@ -374,21 +467,34 @@ class SelectionWidget {
      */
     finishTransformation(item) {
         if (!this._currentTransformation) return;
+        if(this.currentTransformation.substring(0,8) === 'gradient') {
+            return this.finishGradientTransformation();
+        }
 
         this._ghost.remove();
 
-        if (this.mod.action === 'translate') {
-            this.translateSelection(this.mod.offset);
-        } else if (this.mod.action === 'rotate') {
-            this.rotateSelection(this._ghost.rotation);
-        } else if (this.mod.action === 'move-corner') {
-            this.scaleSelection(this.mod.scaleFactor, this.mod.truePivot);
+        if (this.currentTransformation === 'move-pivot') {
+            if (this._newPivot) this.pivot = this._newPivot;
+            if (this._itemsInSelection.length === 1 && this._itemsInSelection[0] instanceof paper.Group)
+                this._itemsInSelection[0].pivot = this._itemsInSelection[0].globalToLocal(this._newPivot);
+        } else if (this.currentTransformation === 'translate') {
+            this.translateSelection(this._ghost.data.offset);
+        } else if (this.currentTransformation === 'rotate') {
+            this.boxRotation += this._ghost.rotation;
+            this.rotateSelection(this._ghost.rotation, this._truePivot);
+        } else if (this.currentTransformation === 'scale-corner') {
+            this.scaleSelection(this._ghost.data.scale, this._truePivot);
         } else {
-            this.transformSelection(this.mod.transformMatrix, this.mod.truePivot);
+            this.transformSelection(this._ghost.data.transform, this._truePivot);
+
+            // Paper.js matrix transforms are reversed.
+            var mat = (new paper.Matrix()).rotate(this.boxRotation).shear(this.boxShear, 0).append(this._ghost.data.transform);
+            var adj = mat.decompose();
+            this.boxRotation = adj.rotation;
+            this.boxShear = Math.tan(adj.skewing.x * Math.PI/180) * adj.scaling.x/adj.scaling.y;
         }
 
         this._currentTransformation = null;
-        this.mod.initiated = false;
     }
 
     /**
@@ -404,40 +510,42 @@ class SelectionWidget {
     /**
      *
      */
-    rotateSelection(angle) {
+    rotateSelection(angle, pivot = this.pivot) {
         this._itemsInSelection.forEach(item => {
-            item.rotate(angle, this.pivot);
+            item.rotate(angle, pivot);
         });
+
+        this.pivot = this.pivot.rotate(angle, pivot);
     }
 
     /**
      *
      */
     scaleSelection(scale, pivot = this.pivot) {
+        let unrotatedPivot = this._shearPoint(pivot.rotate(-this.boxRotation, this.pivot), -this.boxShear, 0, this.pivot);
         this._itemsInSelection.forEach(item => {
-            item.rotate(-this.boxRotation, this.pivot);
-            item.scale(scale, pivot);
-            item.rotate(this.boxRotation, this.pivot);
+            item.rotate(-this.boxRotation, this.pivot).shear(-this.boxShear, 0, this.pivot);
+            item.scale(scale, unrotatedPivot);
+            item.shear(this.boxShear, 0, this.pivot).rotate(this.boxRotation, this.pivot);
         });
 
-        var newPivot = pivot.add(this.pivot.subtract(pivot).multiply(scale));
-        this.pivot = newPivot.rotate(this.boxRotation, this.pivot);
+        var newPivot = unrotatedPivot.add(this.pivot.subtract(unrotatedPivot).multiply(scale));
+        this.pivot = this._shearPoint(newPivot, this.boxShear, 0, this.pivot).rotate(this.boxRotation, this.pivot);
     }
 
     /**
      *
      */
     transformSelection(matrix, pivot = this.pivot) {
+        let unrotatedPivot = this._shearPoint(pivot.rotate(-this.boxRotation, this.pivot), -this.boxShear, 0, this.pivot);
         this._itemsInSelection.forEach(item => {
-            item.rotate(-this.boxRotation, this.pivot);
-            item.translate(pivot.multiply(-1)).transform(matrix).translate(pivot);
-            item.rotate(this.boxRotation, this.pivot);
+            item.rotate(-this.boxRotation, this.pivot).shear(-this.boxShear, 0, this.pivot);
+            item.translate(unrotatedPivot.multiply(-1)).transform(matrix).translate(unrotatedPivot);
+            item.shear(this.boxShear, 0, this.pivot).rotate(this.boxRotation, this.pivot);
         });
 
-        // Note that the GUI won't show this pivot as the center because it doesn't account for skew.
-        // The pivot point after the skew will look a bit off.
-        var newPivot = pivot.add(this.pivot.subtract(pivot).transform(matrix));
-        this.pivot = newPivot.rotate(this.boxRotation, this.pivot);
+        var newPivot = unrotatedPivot.add(this.pivot.subtract(unrotatedPivot).transform(matrix));
+        this.pivot = this._shearPoint(newPivot, this.boxShear, 0, this.pivot).rotate(this.boxRotation, this.pivot);
     }
 
     _buildGUI() {
@@ -468,7 +576,7 @@ class SelectionWidget {
         this._pivotPointHandle = this._buildPivotPointHandle();
         this.layer.addChild(this._pivotPointHandle);
 
-        this.item.rotate(this.boxRotation, this._center);
+        this.item.shear(this.boxShear, 0, this._center).rotate(this.boxRotation, this._center);
 
         this.item.children.forEach(child => {
             child.data.isSelectionBoxGUI = true;
@@ -480,7 +588,7 @@ class SelectionWidget {
             name: 'border',
             from: this.boundingBox.topLeft,
             to: this.boundingBox.bottomRight,
-            strokeWidth: SelectionWidget.BOX_STROKE_WIDTH,
+            strokeWidth: SelectionWidget.BOX_STROKE_WIDTH / paper.view.zoom,
             strokeColor: SelectionWidget.BOX_STROKE_COLOR,
             insert: false,
         });
@@ -491,12 +599,12 @@ class SelectionWidget {
     _buildItemOutlines() {
         return this._itemsInSelection.map(item => {
             var clone = item.clone({ insert: false });
-            clone.rotate(-this.boxRotation, this._center);
+            clone.rotate(-this.boxRotation, this._center).shear(-this.boxShear, 0, this._center);
             var bounds = clone.bounds;
             var border = new paper.Path.Rectangle({
                 from: bounds.topLeft,
                 to: bounds.bottomRight,
-                strokeWidth: SelectionWidget.BOX_STROKE_WIDTH,
+                strokeWidth: SelectionWidget.BOX_STROKE_WIDTH / paper.view.zoom,
                 strokeColor: SelectionWidget.BOX_STROKE_COLOR,
             });
             //border.rotate(-this.boxRotation, this._center);
@@ -513,6 +621,7 @@ class SelectionWidget {
             fillColor: SelectionWidget.HANDLE_FILL_COLOR,
             strokeColor: SelectionWidget.HANDLE_STROKE_COLOR,
         });
+        handle.shear(-this.boxShear, 0);
         return handle;
     }
 
@@ -524,7 +633,8 @@ class SelectionWidget {
             fillColor: SelectionWidget.PIVOT_FILL_COLOR,
             strokeColor: SelectionWidget.PIVOT_STROKE_COLOR,
         });
-        handle.locked = true;
+        // Lock handle if it interferes with dragging the selection
+        handle.locked = (this.boundingBox.width <= 4*handle.bounds.width) && (this.boundingBox.height <= 4*handle.bounds.height);
         return handle;
     }
 
@@ -552,36 +662,27 @@ class SelectionWidget {
     }
 
     _buildRotationHotspot(cornerName) {
-        // Build the not-yet-rotated hotspot, which starts out like this:
-
-        //       |
-        //       +---+
-        //       |   |
-        // ---+--+   |---
-        //    |      |
-        //    +------+
-        //       |
-
+        // Build the not-yet-rotated hotspot
         var r = SelectionWidget.ROTATION_HOTSPOT_RADIUS / paper.view.zoom;
-        var hotspot = new paper.Path([
-            new paper.Point(0, 0),
-            new paper.Point(0, r),
-            new paper.Point(r, r),
-            new paper.Point(r, -r),
-            new paper.Point(-r, -r),
-            new paper.Point(-r, 0),
-        ]);
+        var angle = (Math.atan(this.boxShear) + Math.PI/2) % Math.PI - Math.PI/2;
+        if (angle === -Math.PI/2) angle = Math.sign(this.boxShear) * 1.57; // Just under pi/2
+        if (cornerName === 'topLeft' || cornerName === 'bottomRight') angle *= -1;
+        var hotspot = new paper.Path.Arc({
+            from: [r * Math.sin(angle), r * Math.cos(angle)], through: [0,-r], to: [-r,0],
+            pivot: [0, 0]
+        });
+        hotspot.firstSegment.handleIn = [0,0];
+        hotspot.lastSegment.handleOut = [0,0];
+        hotspot.add([0,0]);
         hotspot.fillColor = SelectionWidget.ROTATION_HOTSPOT_FILLCOLOR;
-        hotspot.position.x = this.boundingBox[cornerName].x;
-        hotspot.position.y = this.boundingBox[cornerName].y;
+        hotspot.position = this.boundingBox[cornerName];
 
         // Orient the rotation handles in the correct direction, even if the selection is flipped
-        hotspot.rotate({
-            'topRight': 0,
-            'bottomRight': 90,
-            'bottomLeft': 180,
-            'topLeft': 270,
-        }[cornerName]);
+        hotspot.scale(
+            (cornerName === 'topLeft' || cornerName === 'bottomLeft') ? -1 : 1,
+            (cornerName === 'bottomRight' || cornerName === 'bottomLeft') ? -1 : 1
+        );
+        hotspot.shear(-this.boxShear, 0);
 
         // Some metadata.
         hotspot.data.handleType = 'rotation';
@@ -601,14 +702,14 @@ class SelectionWidget {
             outline.remove();
             outline.fillColor = 'rgba(0,0,0,0)';
             outline.strokeColor = SelectionWidget.GHOST_STROKE_COLOR;
-            outline.strokeWidth = SelectionWidget.GHOST_STROKE_WIDTH * 2;
+            outline.strokeWidth = SelectionWidget.GHOST_STROKE_WIDTH * 2 / paper.view.zoom;
             ghost.addChild(outline);
 
             var outline2 = outline.clone();
             outline2.remove();
             outline2.fillColor = 'rgba(0,0,0,0)';
             outline2.strokeColor = '#ffffff';
-            outline2.strokeWidth = SelectionWidget.GHOST_STROKE_WIDTH;
+            outline2.strokeWidth = SelectionWidget.GHOST_STROKE_WIDTH / paper.view.zoom;
             ghost.addChild(outline2);
         });
 
@@ -617,10 +718,10 @@ class SelectionWidget {
             to: this.boundingBox.bottomRight,
             fillColor: 'rgba(0,0,0,0)',
             strokeColor: SelectionWidget.GHOST_STROKE_COLOR,
-            strokeWidth: SelectionWidget.GHOST_STROKE_WIDTH,
+            strokeWidth: SelectionWidget.GHOST_STROKE_WIDTH / paper.view.zoom,
             applyMatrix: false,
         });
-        boundsOutline.rotate(this.boxRotation, this._center);
+        boundsOutline.shear(this.boxShear, 0, this._center).rotate(this.boxRotation, this._center);
         ghost.addChild(boundsOutline);
 
         ghost.opacity = 0.5;
@@ -637,7 +738,7 @@ class SelectionWidget {
 
         var itemsForBoundsCalc = this._itemsInSelection.map(item => {
             var clone = item.clone();
-            clone.rotate(-this.boxRotation, center);
+            clone.rotate(-this.boxRotation, center).shear(-this.boxShear, 0, center);
             clone.remove();
             return clone;
         });
@@ -652,22 +753,456 @@ class SelectionWidget {
         });
         return bounds || new paper.Rectangle();
     }
+
+    _calculateStrokeBoundingBox() {
+        if (this._itemsInSelection.length === 0) {
+            return new paper.Rectangle();
+        }
+
+        var center = this._calculateBoundingBoxOfItems(this._itemsInSelection).center;
+
+        var itemsForBoundsCalc = this._itemsInSelection.map(item => {
+            var clone = item.clone();
+            clone.rotate(-this.boxRotation, center).shear(-this.boxShear, 0, center);
+            clone.remove();
+            return clone;
+        });
+
+        var bounds = null;
+        itemsForBoundsCalc.forEach(item => {
+            bounds = bounds ? bounds.unite(item.strokeBounds) : item.strokeBounds;
+        });
+        return bounds || new paper.Rectangle();
+    }
+
+    _buildGradientGUI (selectedStopIndex) {
+        // this better not be a group
+        let item = this._itemsInSelection[0];
+        let color, stops, startpoint, endpoint;
+        if(this._useGradientGUI === 'stroke') {
+            color = item.strokeColor;
+            this._gradientGUI.stroke = true;
+        } else {
+            color = item.fillColor;
+            this._gradientGUI.stroke = false;
+        }
+
+        if(!color) color = new paper.Color(0, 0, 0);
+
+        if(color.gradient) {
+            this._gradientGUI.radial = color.gradient.radial;
+            stops = color.gradient.stops;
+            startpoint = color.origin;
+            endpoint = color.destination;
+        } else {
+            // This is a solid color.
+            this._gradientGUI.radial = false;
+            stops = [{ color: color.clone(), offset: 0 }, { color: color.clone(), offset: 1 }];
+            let bounds = this._calculateBoundingBoxOfItems(this._itemsInSelection);
+            startpoint = bounds.topCenter;
+            endpoint = bounds.bottomCenter;
+        }
+        this._gradientGUI.startpoint = startpoint;
+        this._gradientGUI.endpoint = endpoint;
+        this._gradientGUI.lineVector = endpoint.subtract(startpoint);
+
+        let container = this._gradientGUI.container;
+        container.removeChildren();
+        this._transformContainer();
+
+        container.addChildren(this._buildGradientLine());
+        container.addChildren(this._buildGradientStops(stops));
+        container.addChild(this._buildHoverStop());
+        this._selectStop(this._gradientGUI.stops[selectedStopIndex]);
+
+        this.item.addChild(container);
+        container.children.forEach(child => {
+            child.data.isSelectionBoxGUI = true;
+        });
+    }
+
+    /**
+     * Update the gradient line GUI.
+     * @param {paper.Color} color The paper.js gradient color object.
+     * @returns {paper.Path[]} The start point, end point, and connecting line paths.
+     */
+    _buildGradientLine () {
+        let length = this._gradientGUI.lineVector.length;
+        this._gradientGUI.endPath.position.x = length;
+        this._gradientGUI.linePath.segments[1].point.x = length;
+
+        // Scale the GUI to appear the same size
+        const scaling = 1 / paper.view.zoom;
+        this._gradientGUI.startPath.scaling = scaling;
+        this._gradientGUI.endPath.scaling = scaling;
+
+        return [this._gradientGUI.linePath, this._gradientGUI.startPath, this._gradientGUI.endPath];
+    }
+
+    /**
+     * Update the gradient stops GUI.
+     * @param {paper.Color} color The paper.js gradient color object.
+     * @returns {paper.Path[]} The list of color stop paths.
+     */
+    _buildGradientStops (paperStops) {
+        let stopList = this._gradientGUI.stops;
+
+        paperStops.forEach((paperStop, idx) => {
+            if(idx >= stopList.length) {
+                stopList.push(this._buildGradientStop());
+            }
+            let stop = stopList[idx];
+            stop.data.setColor(paperStop.color);
+            stop.data.setOffset(paperStop.offset);
+            stop.data.setScaling();
+        });
+        stopList.length = paperStops.length;
+        return stopList;
+    }
+
+    _buildGradientStop (isHover) {
+        const ARROW_HEIGHT = SelectionWidget.COLOR_STOP_RECT_RADIUS / 5;
+        const COLOR_BOX_CENTER = [0, -(SelectionWidget.COLOR_STOP_RECT_RADIUS + ARROW_HEIGHT)]
+        const COLOR_BOX_INNER_SIZE = 2 * (SelectionWidget.COLOR_STOP_RECT_RADIUS - SelectionWidget.COLOR_STOP_RECT_PADDING);
+        const COLOR_BOX_OUTER_SIZE = 2 * SelectionWidget.COLOR_STOP_RECT_RADIUS;
+        const CHECKER_SIZE = 8;
+
+        let stopObj = new paper.Group({
+            pivot: [0,0],
+            position: [0, -SelectionWidget.ENDPOINT_RADIUS],
+            applyMatrix: false,
+            insert: false,
+            data: {
+                handleType: 'gradient-stop',
+                color: 'black',
+                offset: 0,
+                selected: false
+            }
+        });
+        let colorBox = new paper.Path.Rectangle({
+            center: COLOR_BOX_CENTER,
+            size: [COLOR_BOX_INNER_SIZE, COLOR_BOX_INNER_SIZE],
+            fillColor: 'red',
+            strokeWidth: 0,
+            data: {
+                isSelectionBoxGUI: true,
+                parentItem: stopObj
+            }
+        });
+        let opaqueColorBox = new paper.Path.Rectangle({
+            center: [-COLOR_BOX_INNER_SIZE/4, COLOR_BOX_CENTER[1]],
+            size: [COLOR_BOX_INNER_SIZE/2, COLOR_BOX_INNER_SIZE],
+            fillColor: 'red',
+            strokeWidth: 0,
+            data: {
+                isSelectionBoxGUI: true,
+                parentItem: stopObj,
+                isBorder: true
+            }
+        });
+        let outerBox = new paper.Path.Rectangle({
+            center: COLOR_BOX_CENTER,
+            size: [COLOR_BOX_OUTER_SIZE, COLOR_BOX_OUTER_SIZE],
+            fillColor: '#ffffff',
+            strokeWidth: SelectionWidget.COLOR_STOP_OUTLINE_WIDTH,
+            data: {
+                isSelectionBoxGUI: true,
+                parentItem: stopObj
+            }
+        });
+        let checker = new paper.Group({
+            children: [
+                new paper.Path.Rectangle({ position: [0,0], size: CHECKER_SIZE*3, fillColor: '#e6e6e6',
+                    data: { isSelectionBoxGUI: true, parentItem: stopObj, isBorder: true }
+                }),
+                new paper.Path.Rectangle({ position: [0,-CHECKER_SIZE], size: CHECKER_SIZE, fillColor: '#d4d4d4',
+                    data: { isSelectionBoxGUI: true, parentItem: stopObj, isBorder: true }
+                }),
+                new paper.Path.Rectangle({ position: [-CHECKER_SIZE,0], size: CHECKER_SIZE, fillColor: '#d4d4d4',
+                    data: { isSelectionBoxGUI: true, parentItem: stopObj, isBorder: true }
+                }),
+                new paper.Path.Rectangle({ position: [0,CHECKER_SIZE],  size: CHECKER_SIZE, fillColor: '#d4d4d4',
+                    data: { isSelectionBoxGUI: true, parentItem: stopObj, isBorder: true }
+                }),
+                new paper.Path.Rectangle({ position: [CHECKER_SIZE,0],  size: CHECKER_SIZE, fillColor: '#d4d4d4',
+                    data: { isSelectionBoxGUI: true, parentItem: stopObj, isBorder: true }
+                })
+            ],
+            strokeWidth: 0
+        });
+        outerBox.addTo(stopObj);
+        checker.position = COLOR_BOX_CENTER;
+        checker.scaling = COLOR_BOX_INNER_SIZE / (CHECKER_SIZE*3);
+        checker.addTo(stopObj);
+        colorBox.addTo(stopObj);
+        opaqueColorBox.addTo(stopObj);
+        let arrow;
+        if(!isHover) {
+            arrow = new paper.Path({
+                segments: [
+                    [-ARROW_HEIGHT, -ARROW_HEIGHT], [0,0], [ARROW_HEIGHT, -ARROW_HEIGHT]
+                ],
+                closed: true,
+                fillColor: SelectionWidget.DESELECTED_COLOR,
+                strokeWidth: SelectionWidget.COLOR_STOP_OUTLINE_WIDTH,
+                data: {
+                    isSelectionBoxGUI: true,
+                    parentItem: stopObj
+                }
+            });
+            arrow.addTo(stopObj);
+        }
+        stopObj.strokeColor = SelectionWidget.DESELECTED_COLOR;
+
+        if(isHover) {
+            // Don't include the hover stop in cursor hit tests
+            stopObj.data.isBorder = true;
+            outerBox.data.isBorder = true;
+            colorBox.data.isBorder = true;
+        }
+
+        stopObj.data.setColor = (color) => {
+            // if color is null, display black as placeholder
+            colorBox.fillColor = color || 'black';
+            opaqueColorBox.fillColor = color || 'black';
+            opaqueColorBox.fillColor.alpha = 1;
+
+            stopObj.data.color = color;
+        }
+        stopObj.data.setOffset = (offset) => {
+            stopObj.position.x = this._gradientGUI.lineVector.length * offset;
+            stopObj.data.offset = offset;
+        }
+        stopObj.data.setSelected = (selected) => {
+            stopObj.strokeColor = selected ? SelectionWidget.SELECTED_COLOR : SelectionWidget.DESELECTED_COLOR;
+            if(arrow) arrow.fillColor = selected ? SelectionWidget.SELECTED_COLOR : SelectionWidget.DESELECTED_COLOR;
+            stopObj.data.selected = selected;
+        }
+        stopObj.data.setScaling = () => {
+            const scaling = 1 / paper.view.zoom;
+            stopObj.scaling = scaling;
+            stopObj.position.y = -SelectionWidget.ENDPOINT_RADIUS * scaling;
+        }
+        stopObj.data.setScaling();
+        return stopObj;
+    }
+
+    _buildHoverStop (point) {
+        this._gradientGUI.hoverStop.visible = false;
+        if(point) {
+            let offset = this._calculateValidOffset(point);
+            if(offset !== null) {
+                this._interpolateStop(this._gradientGUI.hoverStop, offset);
+                this._gradientGUI.hoverStop.visible = true;
+                this._gradientGUI.hoverStop.data.setScaling();
+            }
+        }
+        return this._gradientGUI.hoverStop;
+    }
+
+    startGradientTransformation (item, e) {
+        if(item && item.data.parentItem) item = item.data.parentItem;
+
+        this._gradientGUI.hoverStop.remove();
+        if(item && item.data.handleType === 'gradient-stop') {
+            this.currentTransformation = 'gradient-stop';
+        } else if(item && item.data.handleType === 'gradient-point') {
+            this.currentTransformation = 'gradient-point';
+            this._gradientGUI.initialStartpoint = this._gradientGUI.startpoint;
+            this._gradientGUI.initialEndpoint = this._gradientGUI.endpoint;
+            this._gradientGUI.initialLineVector = this._gradientGUI.lineVector;
+        } else if(this._gradientGUI.createdStopOnDown) {
+            // Move the new color stop
+            this.currentTransformation = 'gradient-stop';
+            this._gradientGUI.createdStopOnDown = false;
+        } else {
+            // We have to set a currentTransformation for Cursor.js
+            this.currentTransformation = 'gradient-none';
+        }
+    }
+
+    updateGradientTransformation (item, e) {
+        if(item && item.data.parentItem) item = item.data.parentItem;
+
+        if(this.currentTransformation === 'gradient-stop') {
+            let offset = this._calculateOffset(e.point);
+            if(offset < 0) offset = 0;
+            if(offset > 1) offset = 1;
+            this._gradientGUI.selectedStop.data.setOffset(offset);
+        } else if(this.currentTransformation === 'gradient-point') {
+            if(item.data.handleEdge === 'start') {
+                this._gradientGUI.startpoint = e.point;
+            } else {
+                this._gradientGUI.endpoint = e.point;
+            }
+            if(e.modifiers.shift) {
+                this._gradientGUI.lineVector = this._gradientGUI.initialLineVector;
+                if(item.data.handleEdge === 'start') {
+                    this._gradientGUI.endpoint = e.point.add(this._gradientGUI.lineVector);
+                } else {
+                    this._gradientGUI.startpoint = e.point.subtract(this._gradientGUI.lineVector);
+                }
+            } else {
+                if(item.data.handleEdge === 'start') {
+                    this._gradientGUI.endpoint = this._gradientGUI.initialEndpoint;
+                } else {
+                    this._gradientGUI.startpoint = this._gradientGUI.initialStartpoint;
+                }
+                this._gradientGUI.lineVector = this._gradientGUI.endpoint.subtract(this._gradientGUI.startpoint);
+            }
+            this._transformContainer();
+            this._buildGradientLine();
+            this._gradientGUI.stops.forEach((stopObj) => {
+                stopObj.data.setOffset(stopObj.data.offset);
+                stopObj.data.setScaling();
+            });
+        }
+
+        if(this.currentTransformation !== 'gradient-none') this._updateItems();
+    }
+
+    finishGradientTransformation (item, e) {
+        if(!this._currentTransformation) return;
+
+        if(this.currentTransformation !== 'gradient-none') this._updateItems();
+
+        this._currentTransformation = null;
+    }
+
+    _updateItems () {
+        let colorObj = {
+            origin: this._gradientGUI.startpoint,
+            destination: this._gradientGUI.endpoint,
+            stops: this._gradientGUI.stops.map((stopPath) => {
+                return { color: stopPath.data.color, offset: stopPath.data.offset }
+            }),
+            radial: this._gradientGUI.radial
+        };
+
+        // there better not be any groups
+        if(this._gradientGUI.stroke) {
+            this._itemsInSelection.forEach((item) => {
+                item.strokeColor = colorObj;
+            });
+        } else {
+            this._itemsInSelection.forEach((item) => {
+                item.fillColor = colorObj;
+            });
+        }
+    }
+
+    _selectStop (stopObj) {
+        if(this._gradientGUI.selectedStop) {
+            this._gradientGUI.selectedStop.data.setSelected(false);
+        }
+        this._gradientGUI.selectedStop = stopObj;
+        stopObj.data.setSelected(true);
+    }
+
+    _createStopFromPoint (point) {
+        let offset = this._calculateValidOffset(point);
+        if(offset !== null) {
+            // Create and select a new color stop
+            let newStop = this._buildGradientStop();
+            this._interpolateStop(newStop, offset);
+
+            this._gradientGUI.stops.push(newStop);
+            this._gradientGUI.container.addChild(newStop);
+            this._selectStop(newStop);
+            this._updateItems();
+
+            return this._gradientGUI.stops.length - 1;
+        }
+        return null;
+    }
+
+    _interpolateStop (stop, offset) {
+        // Assuming unsorted stops list, find the stops right before and after given offset
+        let stops = this._gradientGUI.stops;
+        let stop1, stop2;
+        let index1 = 0; let index2 = 1;
+        stops.forEach(stop => {
+            let stopOffset = stop.data.offset;
+            if (index1 <= stopOffset && stopOffset <= offset) {
+                stop1 = stop;
+                index1 = stopOffset;
+            }
+            else if (offset <= stopOffset && stopOffset <= index2) {
+                stop2 = stop;
+                index2 = stopOffset;
+            }
+        });
+
+        let color;
+        if(!stop1) {
+            // Offset is the leftmost stop, use the color of nextStop
+            color = stop2.data.color ? stop2.data.color.clone() : new paper.Color('black');
+        } else if(!stop2) {
+            // Offset is the rightmost stop, use the color of prevStop
+            color = stop1.data.color ? stop1.data.color.clone() : new paper.Color('black');
+        } else {
+            // Both stops exist, interpolate the color
+            let offsetRelative = (offset - index1) / (index2 - index1);
+            let color1 = stop1.data.color || new paper.Color('black');
+            let color2 = stop2.data.color || new paper.Color('black');
+            color = color1.add(color2.subtract(color1).multiply(offsetRelative));
+            color.alpha = color1.alpha + (color2.alpha - color1.alpha) * offsetRelative;
+        }
+
+        stop.data.setColor(color);
+        stop.data.setOffset(offset);
+    }
+
+    _transformContainer () {
+        let container = this._gradientGUI.container;
+        container.matrix.reset();
+        container.translate(this._gradientGUI.startpoint);
+        container.rotate(this._gradientGUI.lineVector.angle, this._gradientGUI.startpoint);
+    }
+
+    _calculateDistanceFromLine (point) {
+        let pointVector = point.subtract(this._gradientGUI.startpoint);
+        let lineVector = this._gradientGUI.lineVector.normalize();
+        return lineVector.cross(pointVector);
+    }
+
+    _calculateOffset (point) {
+        let pointVector = point.subtract(this._gradientGUI.startpoint);
+        let lineVector = this._gradientGUI.lineVector;
+        return lineVector.dot(pointVector) / (lineVector.length * lineVector.length);
+    }
+    _calculateValidOffset (point) {
+        let distance = -this._calculateDistanceFromLine(point);
+        if (distance < 0 || distance > (SelectionWidget.COLOR_STOP_CREATION_DISTANCE / paper.view.zoom)) {
+            return null;
+        }
+        let offset = this._calculateOffset(point);
+        return (0 <= offset && offset <= 1) ? offset : null;
+    }
 };
 
 SelectionWidget.BOX_STROKE_WIDTH = 1;
 SelectionWidget.BOX_STROKE_COLOR = 'rgba(100,150,255,1.0)';
 SelectionWidget.HANDLE_RADIUS = 5;
-SelectionWidget.HANDLE_STROKE_WIDTH = SelectionWidget.BOX_STROKE_WIDTH
-SelectionWidget.HANDLE_STROKE_COLOR = SelectionWidget.BOX_STROKE_COLOR
+SelectionWidget.HANDLE_STROKE_WIDTH = SelectionWidget.BOX_STROKE_WIDTH;
+SelectionWidget.HANDLE_STROKE_COLOR = SelectionWidget.BOX_STROKE_COLOR;
 SelectionWidget.HANDLE_FILL_COLOR = 'rgba(255,255,255,0.3)';
 SelectionWidget.PIVOT_STROKE_WIDTH = SelectionWidget.BOX_STROKE_WIDTH;
 SelectionWidget.PIVOT_FILL_COLOR = 'rgba(255,255,255,0.5)';
 SelectionWidget.PIVOT_STROKE_COLOR = 'rgba(0,0,0,1)';
-SelectionWidget.PIVOT_RADIUS = SelectionWidget.HANDLE_RADIUS
+SelectionWidget.PIVOT_RADIUS = SelectionWidget.HANDLE_RADIUS;
+SelectionWidget.PIVOT_SNAP_THRESHOLD = SelectionWidget.PIVOT_RADIUS;
 SelectionWidget.ROTATION_HOTSPOT_RADIUS = 20;
 SelectionWidget.ROTATION_HOTSPOT_FILLCOLOR = 'rgba(100,150,255,0.5)';
 SelectionWidget.GHOST_STROKE_COLOR = 'rgba(0, 0, 0, 1.0)';
 SelectionWidget.GHOST_STROKE_WIDTH = 1;
+SelectionWidget.ENDPOINT_RADIUS = 8;
+SelectionWidget.COLOR_STOP_RECT_RADIUS = 12;
+SelectionWidget.COLOR_STOP_RECT_PADDING = 2;
+SelectionWidget.COLOR_STOP_OUTLINE_WIDTH = 2;
+SelectionWidget.COLOR_STOP_CREATION_DISTANCE = SelectionWidget.ENDPOINT_RADIUS + 2.2 * SelectionWidget.COLOR_STOP_RECT_RADIUS;
+SelectionWidget.SELECTED_COLOR = '#0c8ce9';
+SelectionWidget.DESELECTED_COLOR = '#cccccc';
 
 paper.PaperScope.inject({
     SelectionWidget: SelectionWidget,

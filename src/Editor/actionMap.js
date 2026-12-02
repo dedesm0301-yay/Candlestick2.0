@@ -176,7 +176,7 @@ class ActionMapInterface extends Object {
       paste: {
         icon: 'paste',
         tooltip: 'Paste',
-        action: this.editor.pasteFromClipboard,
+        action: this.editor.pasteWickClipboard,
         id: 'action-paste-from-clipboard',
       },
       delete: {
@@ -222,13 +222,6 @@ class ActionMapInterface extends Object {
         action: this.editor.createClipFromSelection,
         id: 'action-convert-selection-to-clip',
         color: 'active-blue'
-      },
-      fillGradient: {
-        icon: 'fillbucket',
-        tooltip: 'Fill Gradient',
-        action: this.editor.fillGradientColor,
-        id: 'action-fill-gradient-color',
-        color: 'active-yellow'
       },
       addAssetToCanvas: {
         icon: 'add',

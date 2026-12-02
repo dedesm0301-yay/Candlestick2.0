@@ -26,6 +26,7 @@ import MobileInspectorNumericSlider from './MobileInspectorRow/MobileInspectorRo
 import MobileInspectorTextInput from './MobileInspectorRow/MobileInspectorRowTypes/MobileInspectorTextInput';
 import MobileInspectorNumericInput from './MobileInspectorRow/MobileInspectorRowTypes/MobileInspectorNumericInput';
 import MobileInspectorDualNumericInput from './MobileInspectorRow/MobileInspectorRowTypes/MobileInspectorDualNumericInput';
+import MobileInspectorShearSlider from './MobileInspectorRow/MobileInspectorRowTypes/MobileInspectorShearSlider';
 import MobileInspectorSelector from './MobileInspectorRow/MobileInspectorRowTypes/MobileInspectorSelector';
 import InspectorActionButton from '../../Inspector/InspectorActionButton/InspectorActionButton';
 import InspectorImagePreview from '../../Inspector/InspectorPreview/InspectorPreviewTypes/InspectorImagePreview';
@@ -48,11 +49,14 @@ import actionIconActive from 'resources/mobile-inspector-icons/action-icon-activ
 
 import xIcon from 'resources/mobile-inspector-icons/x-icon.svg';
 import yIcon from 'resources/mobile-inspector-icons/y-icon.svg';
+import pivotXIcon from 'resources/mobile-inspector-icons/pivot-x-icon.svg';
+import pivotYIcon from 'resources/mobile-inspector-icons/pivot-y-icon.svg';
 import wIcon from 'resources/mobile-inspector-icons/w-icon.svg';
 import hIcon from 'resources/mobile-inspector-icons/h-icon.svg';
 import scaleWIcon from 'resources/mobile-inspector-icons/scaleW-icon.svg';
 import scaleHIcon from 'resources/mobile-inspector-icons/scaleH-icon.svg';
 import rotateIcon from 'resources/mobile-inspector-icons/rotate-icon.svg';
+import shearIcon from 'resources/mobile-inspector-icons/shear-icon.svg';
 import strokeIcon from 'resources/mobile-inspector-icons/strokewidth-icon.svg';
 import opacityIcon from 'resources/mobile-inspector-icons/opacity-icon.svg';
 import fillOpacityIcon from 'resources/mobile-inspector-icons/fillopacity-icon.svg';
@@ -69,7 +73,7 @@ class MobileInspector extends Component {
       'convertSelectionToButton': ["path", "text", "image", "multipath", "multiclip", "multicanvas"],
       'convertSelectionToClip': ["path", "text", "image", "multipath", "multiclip", "multicanvas"],
       'editTimeline': ["clip", "button"],
-      'addAssetToCanvas': ["imageasset"],
+      'addAssetToCanvas': ["imageasset", "clipasset"],
     }
 
     /**
@@ -91,6 +95,8 @@ class MobileInspector extends Component {
       "multicanvas": "Multi-Canvas",
       "imageasset": "Image Asset",
       "soundasset": "Sound Asset",
+      "fontasset": "Font Asset",
+      "clipasset": "Clip Asset",
       "multiassetmixed": "Multi-Asset",
       "multisoundasset": "Multi-Asset Sound",
       "multiimageasset": "Multi-Asset Image",
@@ -127,6 +133,8 @@ class MobileInspector extends Component {
       "multicanvas": ['transform'],
       "imageasset": ['assetSettings', 'name'],
       "soundasset": ['assetSettings', 'name'],
+      "fontasset": ['name'],
+      "clipasset": ['name'],
       "multiassetmixed": ['assetSettings'],
       "multisoundasset": ['assetSettings'],
       "multiimageasset": ['assetSettings'],
@@ -153,7 +161,12 @@ class MobileInspector extends Component {
    * @return {string} fill color opacity from 0 to 1.
    */
   getSelectionFillColorOpacity = () => {
-    return this.getSelectionAttribute('fillColor').alpha;
+    let color = this.getSelectionAttribute('fillColor');
+    if (color instanceof window.paper.Color && color.gradient) {
+      let maxOpacity = color.gradient.stops.reduce((total, stop) => stop.color.alpha > total ? stop.color.alpha : total, 0);
+      return maxOpacity;
+    }
+    return color.alpha;
   }
 
   /**
@@ -162,8 +175,25 @@ class MobileInspector extends Component {
    */
   setSelectionFillColorOpacity = (value) => {
     var color = this.getSelectionAttribute('fillColor');
-    color.alpha = value;
-    this.setSelectionAttribute('fillColor', color);
+    if (color instanceof window.paper.Color && color.gradient) {
+      let maxOpacity = color.gradient.stops.reduce((total, stop) => stop.color.alpha > total ? stop.color.alpha : total, 0);
+      if (maxOpacity === 0) {
+        color.gradient.stops.forEach(stop => {
+          stop.color.alpha = value;
+        });
+      }
+      else {
+        let changeFactor = value / maxOpacity;
+        color.gradient.stops.forEach(stop => {
+          stop.color.alpha *= changeFactor;
+        });
+      }
+
+    }
+    else {
+      color.alpha = value;
+      this.setSelectionAttribute('fillColor', color);
+    }
   }
 
   /**
@@ -178,6 +208,20 @@ class MobileInspector extends Component {
     this.props.setSelectionAttribute(attribute, newValue);
   }
 
+  /**
+   * Updates the value of a selection attribute without adding to the undo stack.
+   * @param {string} attribute Name of the attribute to update.
+   * @param {string|number} newValue  New value of the attribute to update.
+   */
+  setSelectionAttributeIntermediate = (attribute, newValue) => {
+    if (attribute === 'fillColorOpacity') {
+      return this.setSelectionFillColorOpacity(newValue);
+    }
+    this.props.project.selection[attribute] = newValue;
+    this.props.project.view.render();
+    this.props.project.guiElement.draw();
+  }
+
   // Inspector Row Types
 
   /**
@@ -189,8 +233,15 @@ class MobileInspector extends Component {
         <div className="mobile-inspector-col-left">
           <MobileInspectorColor
             tooltip="Stroke"
-            val={this.getSelectionAttribute('strokeColor').toCSS()}
+            val={this.getSelectionAttribute('strokeColor')}
             onChange={(col) => this.setSelectionAttribute('strokeColor', col)}
+            onChangeIntermediate={(col) => this.setSelectionAttributeIntermediate('strokeColor', col)}
+            enableGradient={true}
+            selectionProps={{
+              getSelection: () => this.props.project.selection,
+              renderSelection: () => this.props.project.view.render(),
+              targetCanvas: this.props.project.view._svgCanvas
+            }}
             id={"mobile-inspector-selection-stroke-color"}
             stroke={true}
             divider={false}
@@ -202,8 +253,15 @@ class MobileInspector extends Component {
 
           <MobileInspectorColor
             tooltip="Fill"
-            val={this.getSelectionAttribute('fillColor').toCSS()}
+            val={this.getSelectionAttribute('fillColor')}
             onChange={(col) => this.setSelectionAttribute('fillColor', col)}
+            onChangeIntermediate={(col) => this.setSelectionAttributeIntermediate('fillColor', col)}
+            enableGradient={true}
+            selectionProps={{
+              getSelection: () => this.props.project.selection,
+              renderSelection: () => this.props.project.view.render(),
+              targetCanvas: this.props.project.view._svgCanvas
+            }}
             id={"mobile-inspector-selection-fill-color"}
             divider={false}
             colorPickerType={this.props.colorPickerType}
@@ -510,6 +568,40 @@ class MobileInspector extends Component {
   }
 
   /**
+   * Renders an inspector row for the shear.
+   */
+  renderShear = () => {
+    return (
+      <MobileInspectorNumericInput
+        tooltip="Shear"
+        val={this.getSelectionAttribute('shear')}
+        onChange={(val) => this.setSelectionAttribute('shear', val)}
+        id="inspector-shear" />
+    )
+  }
+
+  /**
+   * Renders an inspector row allowing viewing and editing of the selection's pivot x y position.
+   */
+  renderPivot = () => {
+    var { x, y } = this.getSelectionAttribute('relativePivot');
+    return (
+      <MobileInspectorDualNumericInput
+        tooltip1="Pivot X"
+        tooltip2="Pivot Y"
+        icon1={pivotXIcon}
+        iconAlt1="Pivot X Icon"
+        icon2={pivotYIcon}
+        iconAlt2="Pivot Y Icon"
+        val1={x}
+        val2={y}
+        onChange1={(val) => this.setSelectionAttribute('relativePivot', {x: val, y})}
+        onChange2={(val) => this.setSelectionAttribute('relativePivot', {x, y: val})}
+        id="inspector-pivot" />
+    )
+  }
+
+  /**
    * Renders an inspector row allowing viewing and editing of the selection's opacity.
    */
   renderOpacity = () => {
@@ -535,7 +627,18 @@ class MobileInspector extends Component {
         {this.renderPosition()}
         {this.renderSize()}
         {this.renderScale()}
-        {this.renderRotation()}
+        <MobileInspectorShearSlider
+          tooltip1="Rotation"
+          icon1={rotateIcon}
+          iconAlt1="Rotation Icon"
+          numericVal={this.getSelectionAttribute('rotation')}
+          onNumericChange={(val) => this.setSelectionAttribute('rotation', val)}
+          tooltip2="Shear"
+          icon2={shearIcon}
+          iconAlt2="Shear Icon"
+          shearVal={this.getSelectionAttribute('shear')}
+          onShearChange={(val) => this.setSelectionAttribute('shear', val)} />
+        {this.renderPivot()}
       </div>
     )
   }
