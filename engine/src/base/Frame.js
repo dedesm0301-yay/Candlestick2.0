@@ -738,7 +738,7 @@ Wick.Frame = class extends Wick.Tickable {
             }
         });
     }
-}    /**
+    /**
      * Plays a brief 1-frame slice of this frame's audio for timeline scrubbing.
      * @param {number} playheadPosition - Current timeline playhead frame (1-indexed).
      * @param {number} framerate - Project frames per second.
@@ -762,4 +762,5 @@ Wick.Frame = class extends Wick.Tickable {
             }
         }, durationMs);
     }
+}
 
