@@ -444,6 +444,16 @@ Wick.Timeline = class extends Wick.Base {
             }
         } else if (typeof frame === 'number' && !isNaN(frame)) {
             this.forceFrame(frame);
+                        // Scrub audio on active frames when manually moving the playhead
+            if (this.project && !this.project.playing) {
+                let fps = this.project.framerate;
+                this.activeFrames.forEach(frame => {
+                    if (frame.sound) {
+                        frame.scrubSound(this._playheadPosition, fps);
+                    }
+                });
+            }
+
         } else {
             throw new Error('gotoFrame: Invalid argument: ' + frame);
         }
